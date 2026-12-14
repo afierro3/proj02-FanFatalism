@@ -1,0 +1,323 @@
+---
+title: "Quantifying Fan Fatalism"
+subtitle: "Is My Team Cursed?"
+author: "Tony Fierro"
+date: today
+format: pdf
+execute:
+  warning: false
+  message: false
+---
+
+# 1. Introduction
+
+NFL fans often believe that their favorite teams are particularly unlucky when it comes to player injuries. This project investigates whether historical NFL injury reports provide statistical evidence to support that belief.
+
+## Research Question
+
+Do certain NFL teams consistently report more player injuries than other teams, or is the variation in reported injuries primarily due to random chance?
+
+## Variables of Interest
+
+- **Response variable:** Reported injury burden per team per season.
+- **Explanatory variables:** NFL team and season.
+
+# 2. Setup
+
+```{r}
+#| label: packages
+
+library(tidyverse)
+library(nflreadr)
+library(tidymodels)
+library(infer)
+library(broom)
+```
+
+# 3. Data Acquisition
+
+Historical NFL injury report data were obtained from the nflverse project using the `nflreadr` R package. This analysis focuses on the 2021–2024 NFL seasons. These four seasons provide a consistent comparison period because each team was scheduled to play 17 regular-season games.
+
+The dataset contains player-level injury reports, including team, season, week, player identification, position, injury type, and reported game and practice statuses.
+
+```{r}
+#| label: load-injury-data
+
+injuries_raw <- nflreadr::load_injuries(
+  seasons = 2021:2024
+) |>
+  tibble::as_tibble()
+```
+
+```{r}
+#| label: injury-data-dimensions
+
+dim(injuries_raw)
+
+```
+
+```{r}
+#| label: injury-reports-by-season
+
+injuries_raw |>
+  group_by(season) |>
+  summarise(
+    total_reports = n(),
+    total_teams = n_distinct(team),
+    .groups = "drop"
+  )
+
+```
+
+```{r}
+#| label: injury-variable-names
+
+names(injuries_raw)
+
+```
+
+The combined dataset contains 23,083 observations and 16 variables across the 2021–2024 NFL seasons. All 32 NFL teams are represented in each season, providing 128 potential team-season observations for the statistical analysis.
+
+The raw dataset includes both regular-season and potentially postseason reports, as well as injury-related and non-injury-related absences. Additional data cleaning is necessary before meaningful comparisons can be made between teams.
+
+# 4. Data Cleaning
+
+```         
+## 4.1 Examine game types
+```
+
+```{r}
+#| label: examine-game-types
+
+injuries_raw |>
+  count(game_type, sort = TRUE)
+```
+
+Of the 23,083 raw observations, 22,203 (96.19%) are associated with regular-season games. The remaining 880 observations are associated with postseason games.
+
+The analysis will be restricted to regular-season observations to avoid introducing bias toward teams that advance further into the playoffs and consequently have additional opportunities to report injuries.
+
+```         
+## 4.2 Examine reported injury types
+```
+
+```{r}
+#| label: examine-injury-types
+
+injuries_raw |>
+  count(report_primary_injury, sort = TRUE) |>
+  print(n = Inf)
+```
+
+```         
+## 4.3 Examine practice injury types
+```
+
+```{r}
+#| label: examine-practice-injuries
+
+injuries_raw |>
+  count(practice_primary_injury, sort = TRUE) |>
+  print(n = Inf)
+```
+
+The practice injury data contain 163 distinct categories, including physical injuries, illnesses, rest days, personal matters, and other non-injury-related absences.
+
+Only 148 observations have a missing primary practice injury value, compared to 12,227 observations with a missing primary game injury value. Therefore, both game and practice injury reports will be considered when identifying physical injuries.
+
+Inconsistent capitalization, whitespace, and naming conventions will be addressed during data cleaning. Non-injury-related absences will be excluded, while observations containing legitimate physical injuries will be retained.
+
+```         
+## 4.4 Examine injury report statuses
+```
+
+```{r}
+#| label: examine-game-status
+
+injuries_raw |>
+  count(report_status, sort = TRUE)
+
+
+```
+
+```{r}
+#| label: examine-practice-status
+
+injuries_raw |>
+  count(practice_status, sort = TRUE)
+
+
+```
+
+Game and practice participation statuses provide information about the potential severity and impact of reported injuries. However, participation status alone does not determine whether a player has sustained an injury.
+
+The primary analysis will retain observations involving reported physical injuries regardless of game or practice participation status. This approach measures overall reported injury burden rather than limiting the analysis to injuries that prevent players from participating.
+
+```         
+## 4.5 Examine duplicate observations
+```
+
+```{r}
+#| label: examine-duplicates
+
+injuries_raw |>
+  count(season, game_type, team, week, gsis_id) |>
+  filter(n > 1) |>
+  arrange(desc(n))
+```
+
+Two duplicate player-week combinations were identified in the raw dataset, both occurring during Week 15 of the 2024 NFL season. Duplicate observations will be consolidated after identifying qualifying physical injuries to ensure that each injured player contributes no more than one observation per team per week.
+
+```         
+## 4.6 Examine missing identifiers
+```
+
+```{r}
+#| label: examine-missing-identifiers
+
+injuries_raw |>
+  summarise(
+    missing_season = sum(is.na(season)),
+    missing_team = sum(is.na(team)),
+    missing_week = sum(is.na(week)),
+    missing_player_id = sum(is.na(gsis_id))
+  )
+```
+
+No missing values were identified in the season, team, week, or player identification variables. Therefore, all observations contain the identifiers necessary to aggregate injury reports at the player-week and team-season levels.
+
+```         
+## 4.7 Examine combined injury classifications
+```
+
+```{r}
+#| label: examine-all-injury-types
+
+injuries_raw |>
+  select(
+    report_primary_injury,
+    report_secondary_injury,
+    practice_primary_injury,
+    practice_secondary_injury
+  ) |>
+  pivot_longer(
+    cols = everything(),
+    names_to = "source",
+    values_to = "injury"
+  ) |>
+  mutate(
+    injury = str_to_lower(str_squish(injury))
+  ) |>
+  filter(!is.na(injury), injury != "") |>
+  count(injury, sort = TRUE) |>
+  print(n = Inf)
+```
+
+## 4.8 Define physical injury classifications
+
+Physical injuries will be identified using a standardized list of anatomical and injury-related terms. All four injury fields will be examined to determine whether a player has a reported physical injury.
+
+Observations containing both physical injuries and non-injury-related conditions will be retained. Observations containing only illnesses, rest days, personal matters, administrative notes, or other non-injury-related conditions will be excluded.
+
+```{r}
+#| label: define-physical-injuries
+
+injury_terms <- c(
+  "abdomen", "achilles", "adductor", "ankle",
+  "ankles", "arm", "back", "biceps", "calf",
+  "chest", "collarbone", "concussion", "core",
+  "cramps", "elbow", "eye", "face", "feet",
+  "fibula", "finger", "foot", "forearm",
+  "glute", "groin", "hamstring", "hand",
+  "hands", "head", "heel", "hernia", "hip",
+  "hips", "jaw", "kidney", "knee", "laceration",
+  "lips", "lower leg", "neck", "nose",
+  "oblique", "pec", "pectoral", "pelvis",
+  "quadricep", "rib", "ribs", "shin",
+  "shoulder", "stinger", "thigh", "throat",
+  "thumb", "tibia", "toe", "tooth", "trap",
+  "tricep", "triceps", "wrist"
+)
+
+injury_pattern <- paste0(
+  "\\b(",
+  paste(injury_terms, collapse = "|"),
+  ")\\b"
+)
+```
+
+```         
+## 4.9 Validate injury classification rules
+```
+
+```{r}
+#| label: validate-injury-classifications
+
+injury_classifications <- injuries_raw |>
+  select(
+    report_primary_injury,
+    report_secondary_injury,
+    practice_primary_injury,
+    practice_secondary_injury
+  ) |>
+  pivot_longer(
+    cols = everything(),
+    values_to = "injury"
+  ) |>
+  mutate(
+    injury = str_to_lower(str_squish(injury))
+  ) |>
+  filter(!is.na(injury), injury != "") |>
+  count(injury, sort = TRUE) |>
+  mutate(
+    physical_injury = str_detect(
+      injury, injury_pattern
+    )
+  )
+
+injury_classifications |>
+  group_by(physical_injury) |>
+  summarise(
+    classifications = n(),
+    total_entries = sum(n),
+    .groups = "drop"
+  )
+```
+
+```{r}
+#| label: review-excluded-classifications
+
+injury_classifications |>
+  filter(!physical_injury) |>
+  print(n = Inf, width = Inf)
+```
+
+```{r}
+#| label: review-complex-classifications
+
+injury_classifications |>
+  filter(
+    str_length(injury) > 25,
+    physical_injury
+  ) |>
+  print(n = Inf, width = Inf)
+```
+
+# 5. Data Preparation
+
+# 6. Exploratory Data Analysis
+
+# 7. Multiple Linear Regression
+
+# 8. Model Diagnostics
+
+# 9. Bootstrap Confidence Intervals
+
+# 10. Conclusions
+
+# 11. Limitations
+
+## \# 12. References and AI Disclosure
+
+```         
+```

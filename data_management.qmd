@@ -3,33 +3,685 @@ title: "NFL Injury Data Management"
 author: "Tony Fierro"
 format: pdf
 editor: visual
+execute:
+  warning: false
+  message: false
 ---
 
-## Data Source
+# 1. Overview
 
-Historical NFL injury reports from the nflverse project,
-accessed using the nflreadr R package.
+This document prepares the data for Quantifying Fan Fatalism. Run it from the repository root before rendering the research report. The preparation code is migrated from the validated R script. Individual player identifiers are used only for deduplication; the published outputs focus on aggregate summaries.
 
-## Import Data
+
+# 2. Package Setup
+
+Load the packages used by the validated preparation script.
+
+
+## Packages
 
 ```{r}
-#| message: false
-#| warning: false
+#| label: packages
 
+library(tidyverse)
 library(nflreadr)
-library(dplyr)
-
-injuries <- load_injuries(seasons = 2024)
+library(tidymodels)
+library(infer)
+library(broom)
 ```
 
-## Examine Dataset
 
-The 2024 NFL injury dataset contains 6,215 observations
-and 16 variables.
+# 3. Data Acquisition
+
+Import injury reports for 2021–2024 using nflreadr. The source is [nflverse injury reports](https://nflreadr.nflverse.com/reference/load_injuries.html).
+
+
+## Load injury data
 
 ```{r}
-#| echo: true
+#| label: load-injury-data
 
-glimpse(injuries)
+injuries_raw <- nflreadr::load_injuries(
+  seasons = 2021:2024
+) |>
+  tibble::as_tibble()
 ```
 
+
+# 4. Preliminary Data Inspection
+
+Inspect dimensions, fields, report categories and identifiers before filtering.
+
+
+## Injury data dimensions
+
+```{r}
+#| label: injury-data-dimensions
+
+dim(injuries_raw)
+```
+
+
+## Injury reports by season
+
+```{r}
+#| label: injury-reports-by-season
+
+injuries_raw |>
+  group_by(season) |>
+  summarise(
+    total_reports = n(),
+    total_teams = n_distinct(team),
+    .groups = "drop"
+  )
+```
+
+
+## Injury variable names
+
+```{r}
+#| label: injury-variable-names
+
+names(injuries_raw)
+```
+
+
+## Examine game types
+
+```{r}
+#| label: examine-game-types
+
+injuries_raw |>
+  count(game_type, sort = TRUE)
+```
+
+
+## Examine injury types
+
+```{r}
+#| label: examine-injury-types
+#| output: false
+
+injuries_raw |>
+  count(report_primary_injury, sort = TRUE) |>
+  print(n = Inf)
+```
+
+
+## Examine practice injuries
+
+```{r}
+#| label: examine-practice-injuries
+#| output: false
+
+injuries_raw |>
+  count(practice_primary_injury, sort = TRUE) |>
+  print(n = Inf)
+```
+
+
+## Examine game status
+
+```{r}
+#| label: examine-game-status
+
+injuries_raw |>
+  count(report_status, sort = TRUE)
+```
+
+
+## Examine practice status
+
+```{r}
+#| label: examine-practice-status
+
+injuries_raw |>
+  count(practice_status, sort = TRUE)
+```
+
+
+## Examine duplicates
+
+```{r}
+#| label: examine-duplicates
+#| output: false
+
+injuries_raw |>
+  count(season, game_type, team, week, gsis_id) |>
+  filter(n > 1) |>
+  arrange(desc(n))
+```
+
+
+## Examine missing identifiers
+
+```{r}
+#| label: examine-missing-identifiers
+
+injuries_raw |>
+  summarise(
+    missing_season = sum(is.na(season)),
+    missing_team = sum(is.na(team)),
+    missing_week = sum(is.na(week)),
+    missing_player_id = sum(is.na(gsis_id))
+  )
+```
+
+
+## Examine all injury types
+
+```{r}
+#| label: examine-all-injury-types
+#| output: false
+
+injuries_raw |>
+  select(
+    report_primary_injury,
+    report_secondary_injury,
+    practice_primary_injury,
+    practice_secondary_injury
+  ) |>
+  pivot_longer(
+    cols = everything(),
+    names_to = "source",
+    values_to = "injury"
+  ) |>
+  mutate(
+    injury = str_to_lower(str_squish(injury))
+  ) |>
+  filter(!is.na(injury), injury != "") |>
+  count(injury, sort = TRUE) |>
+  print(n = Inf)
+```
+
+
+# 5. Injury Classification
+
+Normalize injury descriptions and use the existing keyword pattern to identify qualifying physical injuries. Review included and excluded descriptions; keyword matches are not medical diagnoses.
+
+
+## Define physical injuries
+
+```{r}
+#| label: define-physical-injuries
+
+injury_terms <- c(
+  "abdomen", "achilles", "adductor", "ankle",
+  "ankles", "arm", "back", "biceps", "calf",
+  "chest", "collarbone", "concussion", "core",
+  "cramps", "elbow", "eye", "face", "feet",
+  "fibula", "finger", "foot", "forearm",
+  "glute", "groin", "hamstring", "hand",
+  "hands", "head", "heel", "hernia", "hip",
+  "hips", "jaw", "kidney", "knee", "laceration",
+  "lips", "lower leg", "neck", "nose",
+  "oblique", "pec", "pectoral", "pelvis",
+  "quadricep", "rib", "ribs", "shin",
+  "shoulder", "stinger", "thigh", "throat",
+  "thumb", "tibia", "toe", "tooth", "trap",
+  "tricep", "triceps", "wrist"
+)
+
+injury_pattern <- paste0(
+  "\\b(",
+  paste(injury_terms, collapse = "|"),
+  ")\\b"
+)
+```
+
+
+## Validate injury classifications
+
+```{r}
+#| label: validate-injury-classifications
+#| output: false
+
+injury_classifications <- injuries_raw |>
+  select(
+    report_primary_injury,
+    report_secondary_injury,
+    practice_primary_injury,
+    practice_secondary_injury
+  ) |>
+  pivot_longer(
+    cols = everything(),
+    values_to = "injury"
+  ) |>
+  mutate(
+    injury = str_to_lower(str_squish(injury))
+  ) |>
+  filter(!is.na(injury), injury != "") |>
+  count(injury, sort = TRUE) |>
+  mutate(
+    physical_injury = str_detect(
+      injury, injury_pattern
+    )
+  )
+
+injury_classifications |>
+  group_by(physical_injury) |>
+  summarise(
+    classifications = n(),
+    total_entries = sum(n),
+    .groups = "drop"
+  )
+```
+
+
+## Review excluded classifications
+
+```{r}
+#| label: review-excluded-classifications
+#| output: false
+
+injury_classifications |>
+  filter(!physical_injury) |>
+  print(n = Inf, width = Inf)
+```
+
+
+## Review complex classifications
+
+```{r}
+#| label: review-complex-classifications
+#| output: false
+
+injury_classifications |>
+  filter(
+    str_length(injury) > 25,
+    physical_injury
+  ) |>
+  print(n = Inf, width = Inf)
+```
+
+
+## Review all included classifications
+
+```{r}
+#| label: review-all-included-classifications
+#| output: false
+
+injury_classifications |>
+  filter(physical_injury) |>
+  arrange(desc(n)) |>
+  print(n = Inf, width = Inf)
+```
+
+
+# 6. Data Cleaning
+
+Restrict the data to regular-season reports and retain rows with at least one qualifying injury description across the four injury fields. Missing descriptions are treated as empty strings.
+
+
+## Filter regular season
+
+```{r}
+#| label: filter-regular-season
+
+injuries_regular <- injuries_raw |>
+  filter(game_type == "REG")
+
+injuries_regular |>
+  count(season, name = "observations")
+```
+
+
+## Validate regular season
+
+```{r}
+#| label: validate-regular-season
+
+injuries_regular |>
+  summarise(
+    observations = n(),
+    seasons = n_distinct(season),
+    teams = n_distinct(team)
+  )
+```
+
+
+## Classify physical injuries
+
+```{r}
+#| label: classify-physical-injuries
+
+injuries_classified <- injuries_regular |>
+  mutate(
+    physical_injury = if_any(
+      c(
+        report_primary_injury,
+        report_secondary_injury,
+        practice_primary_injury,
+        practice_secondary_injury
+      ),
+      ~ str_detect(
+        str_to_lower(
+          str_squish(coalesce(.x, ""))
+        ),
+        injury_pattern
+      )
+    )
+  )
+
+injuries_classified |>
+  count(physical_injury)
+```
+
+
+## Filter physical injuries
+
+```{r}
+#| label: filter-physical-injuries
+
+injuries_physical <- injuries_classified |>
+  filter(physical_injury)
+
+injuries_physical |>
+  count(season, name = "observations")
+```
+
+
+## Validate physical injuries
+
+```{r}
+#| label: validate-physical-injuries
+
+injuries_physical |>
+  summarise(
+    observations = n(),
+    seasons = n_distinct(season),
+    teams = n_distinct(team)
+  )
+```
+
+
+# 7. Player-Week Wrangling
+
+Check identifiers and duplicate groups, then retain one observation per season, team, week and player identifier.
+
+
+## Validate player week identifiers
+
+```{r}
+#| label: validate-player-week-identifiers
+
+injuries_physical |>
+  summarise(
+    missing_season = sum(is.na(season)),
+    missing_team = sum(is.na(team)),
+    missing_week = sum(is.na(week)),
+    missing_gsis_id = sum(
+      is.na(gsis_id) | gsis_id == ""
+    )
+  )
+```
+
+
+## Examine player week duplicates
+
+```{r}
+#| label: examine-player-week-duplicates
+#| output: false
+
+player_week_counts <- injuries_physical |>
+  count(
+    season,
+    team,
+    week,
+    gsis_id,
+    name = "records"
+  )
+
+player_week_counts |>
+  filter(records > 1) |>
+  arrange(desc(records))
+```
+
+
+## Summarize player week duplicates
+
+```{r}
+#| label: summarize-player-week-duplicates
+
+player_week_counts |>
+  summarise(
+    original_observations = sum(records),
+    unique_player_weeks = n(),
+    duplicate_groups = sum(records > 1),
+    excess_observations = sum(records - 1),
+    maximum_records = max(records)
+  )
+```
+
+
+## Create unique player weeks
+
+```{r}
+#| label: create-unique-player-weeks
+
+injured_player_weeks <- injuries_physical |>
+  distinct(
+    season,
+    team,
+    week,
+    gsis_id
+  )
+
+injured_player_weeks |>
+  count(season, name = "injured_player_weeks")
+```
+
+
+## Validate unique player weeks
+
+```{r}
+#| label: validate-unique-player-weeks
+
+injured_player_weeks |>
+  summarise(
+    observations = n(),
+    seasons = n_distinct(season),
+    teams = n_distinct(team),
+    unique_players = n_distinct(gsis_id)
+  )
+```
+
+
+# 8. Analytical Dataset
+
+Aggregate player-weeks by team and season. Each resulting row represents one team in one regular season.
+
+
+## Create team season dataset
+
+```{r}
+#| label: create-team-season-dataset
+#| output: false
+
+team_season_injuries <- injured_player_weeks |>
+  count(
+    season,
+    team,
+    name = "injury_burden"
+  ) |>
+  arrange(season, team)
+
+team_season_injuries
+```
+
+
+# 9. Data Validation
+
+Check coverage, totals and the established analysis benchmarks before exporting.
+
+
+## Validate team season dataset
+
+```{r}
+#| label: validate-team-season-dataset
+
+team_season_injuries |>
+  summarise(
+    observations = n(),
+    seasons = n_distinct(season),
+    teams = n_distinct(team),
+    total_injury_burden = sum(injury_burden),
+    missing_burden = sum(is.na(injury_burden))
+  )
+```
+
+
+## Validate team season coverage
+
+```{r}
+#| label: validate-team-season-coverage
+
+team_season_injuries |>
+  group_by(season) |>
+  summarise(
+    teams = n_distinct(team),
+    total_injury_burden = sum(injury_burden),
+    mean_injury_burden = mean(injury_burden),
+    .groups = "drop"
+  )
+```
+
+
+## Validate team coverage
+
+```{r}
+#| label: validate-team-coverage
+
+team_season_injuries |>
+  count(team, name = "seasons") |>
+  count(seasons, name = "teams")
+```
+
+
+## Validate dataset integrity
+
+```{r}
+#| label: validate-dataset-integrity
+
+team_season_injuries |>
+  summarise(
+    observations = n(),
+    unique_team_seasons = n_distinct(team, season),
+    duplicate_observations = n() - n_distinct(team, season),
+    missing_season = sum(is.na(season)),
+    missing_team = sum(is.na(team)),
+    missing_burden = sum(is.na(injury_burden)),
+    zero_burden = sum(injury_burden == 0),
+    negative_burden = sum(injury_burden < 0),
+    total_injury_burden = sum(injury_burden)
+  ) |>
+  print(width = Inf)
+```
+
+
+## Summarize injury burden
+
+```{r}
+#| label: summarize-injury-burden
+
+team_season_injuries |>
+  summarise(
+    observations = n(),
+    minimum = min(injury_burden),
+    q1 = quantile(injury_burden, 0.25),
+    median = median(injury_burden),
+    mean = mean(injury_burden),
+    q3 = quantile(injury_burden, 0.75),
+    maximum = max(injury_burden),
+    standard_deviation = sd(injury_burden),
+    iqr = IQR(injury_burden)
+  ) |>
+  print(width = Inf)
+```
+
+
+## Identify extreme injury burden
+
+```{r}
+#| label: identify-extreme-injury-burden
+#| output: false
+
+team_season_injuries |>
+  slice_min(
+    order_by = injury_burden,
+    n = 5
+  )
+```
+
+
+## Identify highest injury burden
+
+```{r}
+#| label: identify-highest-injury-burden
+#| output: false
+
+team_season_injuries |>
+  slice_max(
+    order_by = injury_burden,
+    n = 5
+  )
+```
+
+
+## Checkpoint validation before saving
+
+```{r}
+#| label: checkpoint-validation-before-saving
+
+stopifnot(
+  nrow(injuries_raw) == 23083,
+  nrow(injuries_regular) == 22203,
+  nrow(injuries_physical) == 18647,
+  nrow(injured_player_weeks) == 18647,
+  n_distinct(injured_player_weeks$gsis_id) == 2514,
+  !anyNA(injured_player_weeks),
+  all(nzchar(injured_player_weeks$gsis_id)),
+  nrow(team_season_injuries) == 128,
+  n_distinct(team_season_injuries$team) == 32,
+  setequal(team_season_injuries$season, 2021:2024),
+  all(table(team_season_injuries$season) == 32),
+  all(table(team_season_injuries$team) == 4),
+  sum(team_season_injuries$injury_burden) == 18647,
+  all(team_season_injuries$injury_burden > 0)
+)
+```
+
+
+# 10. Data Export
+
+Save the two local datasets and verify their contents after reading them back. These files must remain excluded from GitHub.
+
+
+## Save validated analytical datasets
+
+```{r}
+#| label: save-validated-analytical-datasets
+#| message: true
+
+dir.create("data", showWarnings = FALSE, recursive = TRUE)
+stopifnot(dir.exists("data"))
+saveRDS(injured_player_weeks, "data/injured_player_weeks.rds")
+saveRDS(team_season_injuries, "data/team_season_injuries.rds")
+stopifnot(
+  isTRUE(
+    all.equal(
+      readRDS("data/injured_player_weeks.rds"),
+      injured_player_weeks,
+      tolerance = 0
+    )
+  ),
+  isTRUE(
+    all.equal(
+      readRDS("data/team_season_injuries.rds"),
+      team_season_injuries,
+      tolerance = 0
+    )
+  )
+)
+message("Data preparation complete: both RDS files saved and verified.")
+```

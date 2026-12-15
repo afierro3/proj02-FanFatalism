@@ -48,3 +48,16 @@ po/*~
 
 # RStudio Connect folder
 rsconnect/
+
+# Project 02 - Local data files
+/data/*.rds
+/data/*.csv
+/data/*.parquet
+/data/*.rda
+/data/*.RData
+
+# Unnecessary generated files
+/README.html
+
+# macOS system files
+.DS_Store

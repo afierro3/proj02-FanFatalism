@@ -1,0 +1,1207 @@
+---
+title: "Quantifying Fan Fatalism"
+subtitle: "Is My Team Cursed?"
+author: "Tony Fierro"
+date: today
+format:
+  pdf:
+    echo: false
+    toc: false
+    fontsize: 11pt
+    geometry: [margin=0.85in]
+    colorlinks: true
+  html:
+    echo: true
+    toc: true
+    embed-resources: true
+execute:
+  warning: false
+  message: false
+---
+
+# Introduction
+
+NFL fans often feel that their favorite team suffers more injuries than its competitors. Injuries can significantly influence expectations about team performance and perceptions of a team's long-term success. Repeated injury-related setbacks may reinforce the belief that certain franchises are particularly unlucky, leading fans to question whether their team is somehow cursed.
+
+However, without comparing injury burden across teams and seasons, it is difficult to determine whether these perceptions reflect persistent differences or memorable isolated experiences. This study uses historical NFL injury report data to provide an empirical basis for evaluating these perceptions. Understanding whether reported injury burden persists across seasons can help fans put their experiences into perspective and distinguish statistical evidence from assumptions about luck.
+
+This study asks: **Do certain NFL teams consistently experience greater reported injury burden than other teams, or are the observed differences consistent with random variation across seasons?** The response variable is reported injury burden, measured as injured player-weeks per team per regular season. The explanatory variables are team and season. The goal is to evaluate persistent associations, not to identify medical causes or predict individual injuries.
+
+```{r}
+#| label: packages
+#| output: false
+
+library(tidyverse)
+library(tidymodels)
+library(infer)
+library(broom)
+```
+
+```{r}
+#| label: summary-package
+library(gtsummary)
+```
+
+```{r}
+#| label: load-prepared-data
+#| output: false
+
+injured_player_weeks <- readRDS(
+  "data/injured_player_weeks.rds"
+)
+
+team_season_injuries <- readRDS(
+  "data/team_season_injuries.rds"
+)
+
+stopifnot(
+  nrow(injured_player_weeks) == 18647,
+  n_distinct(injured_player_weeks$gsis_id) == 2514,
+  nrow(team_season_injuries) == 128,
+  n_distinct(team_season_injuries$team) == 32,
+  n_distinct(team_season_injuries$season) == 4,
+  sum(team_season_injuries$injury_burden) == 18647
+)
+```
+
+# Data Source
+
+Historical NFL injury reports were imported using `nflreadr::load_injuries()` (version 1.5.1) for 2021–2024. The [nflverse injury data documentation](https://nflreadr.nflverse.com/reference/load_injuries.html) describes the dataset distributed by the open-source nflverse project. The underlying reports originate with NFL teams and communicate player injury and participation status in connection with games and practices. This study uses those existing records rather than collecting medical information directly.
+
+The imported dataset contained 23,083 records. A source row represents a player-level weekly injury report record, with season, team, week, player identifier, game type, injury descriptions and participation or game status. Multiple description fields can refer to the same player-week. The source is useful because it covers all 32 teams over comparable regular seasons, each scheduled for 17 games. However, it is an administrative reporting source rather than a complete clinical registry. Reporting differences and omissions may affect comparisons. In particular, the data cannot establish injury severity or the number of distinct injury events.
+
+# Data Preparation
+
+The complete import and wrangling workflow is documented in `data_management.qmd`. It creates two local RDS datasets, which are excluded from Git. No external datasets were joined. The report reads the prepared files and verifies their consistency before analysis.
+
+Postseason records were excluded to make the observation period comparable across teams. The four primary and secondary game and practice injury description fields were normalized to lowercase with standardized whitespace. A word-boundary keyword pattern identified qualifying physical injuries. Missing descriptions were treated as empty strings for classification; a record was retained if at least one field matched. Reports containing only illness, rest, personal matters, coaching decisions or insufficiently specific descriptions were excluded. Mixed descriptions were retained if a qualifying physical injury was present.
+
+All 187 distinct normalized descriptions were reviewed: 144 matched the pattern and 43 did not. This review improves transparency but does not establish clinical accuracy. Concussion evaluations and ambiguous medical descriptions remain potential sources of classification error.
+
+Each qualifying player-week was defined by season, team, week and player identifier. The filtered records had no missing identifiers or duplicate player-week groups. Counting each combination once prevents multiple descriptions from inflating the response. A player reported injured across multiple weeks contributes once per week, intentionally capturing duration of reported burden rather than distinct injuries.
+
+| Preparation stage | Observations |
+|---|---:|
+| Imported records | 23,083 |
+| Regular-season records | 22,203 |
+| Qualifying physical injury records | 18,647 |
+| Unique injured player-weeks | 18,647 |
+| Team-season observations | 128 |
+
+The final dataset contains 2,514 unique players. Aggregating by team and season yields 128 observations, one for each of 32 teams in each of four seasons. Every team-season has a positive burden. The report checks that aggregation of the player-week file reproduces the team-season file exactly in value.
+
+```{r}
+#| label: validate-prepared-data
+#| output: false
+
+reconstructed <- injured_player_weeks |>
+  count(season, team, name = "injury_burden") |>
+  arrange(season, team)
+
+stopifnot(
+  n_distinct(injured_player_weeks$season, injured_player_weeks$team,
+             injured_player_weeks$week, injured_player_weeks$gsis_id) ==
+    nrow(injured_player_weeks),
+  !anyNA(injured_player_weeks),
+  isTRUE(all.equal(reconstructed,
+    arrange(team_season_injuries, season, team), tolerance = 0)),
+  all(count(team_season_injuries, season)$n == 32),
+  all(count(team_season_injuries, team)$n == 4)
+)
+
+tibble(
+  player_weeks = nrow(injured_player_weeks),
+  unique_players = n_distinct(injured_player_weeks$gsis_id),
+  team_seasons = nrow(team_season_injuries),
+  total_burden = sum(team_season_injuries$injury_burden),
+  mean_burden = mean(team_season_injuries$injury_burden)
+)
+```
+
+# Analysis Methods
+
+Descriptive summaries and a histogram characterize the response distribution. Seasonal boxplots and team averages compare injury burden across predictors. To account for changing league-wide conditions, each team's burden is centered by subtracting its corresponding seasonal mean. A heatmap and counts of above- and below-average seasons describe persistence. Pearson correlation measures the linear association between consecutive-season adjusted burdens.
+
+Three nested ordinary least squares models compare an intercept-only baseline, season alone, and season plus team. Both predictors are categorical; unlike the original proposal's numeric season, this avoids imposing a constant annual trend. The full model estimates 35 coefficients. R-squared, adjusted R-squared, residual standard error, AIC and BIC assess fit and complexity. Residual plots and Cook's distance assess model adequacy. The conventional nested F-test is a reference comparison, since repeated team observations may violate independence.
+
+A permutation test independently shuffles injury burdens among teams within each season 5,000 times. The statistic is partial R-squared: the fraction of variation remaining after season that is explained by team. This tests the null of exchangeability within seasons and absence of persistent team association. The p-value uses the number of simulated statistics at least as large as observed, plus one, divided by 5,001.
+
+A cluster bootstrap samples 32 teams with replacement, retaining each selected team's three consecutive-season comparisons. The 2.5th and 97.5th percentiles of 5,000 correlations form a 95% confidence interval. This replaces the proposal's planned bootstrap of individual team-average differences with an interval for overall persistence. Both simulations use seed 1214. The bootstrap treats teams as resampling units and holds the observed seasonal adjustments fixed.
+
+# Results
+
+## Univariate summaries
+
+The analytical dataset is balanced across seasons and teams. The table summarizes the response and season; each of the 32 teams contributes four observations (3.125% each), so individual team frequencies are not repeated in the table.
+
+```{r}
+#| label: descriptive-summary-table
+team_season_injuries |>
+  transmute(injury_burden, season = factor(season)) |>
+  gtsummary::tbl_summary(
+    type = injury_burden ~ "continuous",
+    statistic = list(injury_burden ~ "{mean} ({sd}); {median} ({p25}, {p75})"),
+    digits = injury_burden ~ 2,
+    label = list(injury_burden ~ "Injured player-weeks", season ~ "Season"),
+    missing = "no"
+  ) |>
+  gtsummary::modify_caption("**Team-season characteristics**") |>
+  gtsummary::as_kable()
+```
+
+Continuous variables are summarized using the mean (standard deviation), followed by the median (first quartile, third quartile). Categorical variables are summarized using counts and percentages.
+
+```{r}
+#| label: injury-burden-histogram
+#| fig-width: 7
+#| fig-height: 3.2
+#| fig-cap: "Distribution of reported injury burden across NFL team-seasons, 2021–2024."
+
+ggplot(
+  team_season_injuries,
+  aes(x = injury_burden)
+) +
+  geom_histogram(
+    binwidth = 15,
+    fill = "steelblue",
+    color = "white"
+  ) +
+  geom_vline(
+    aes(xintercept = mean(injury_burden)),
+    color = "red",
+    linetype = "dashed",
+    linewidth = 1
+  ) +
+  labs(
+    title = "Distribution of NFL Injury Burden",
+    subtitle = "2021–2024 Regular Seasons",
+    x = "Injured Player-Weeks",
+    y = "Number of Team-Seasons",
+    caption = "Red dashed line represents the overall mean."
+  ) +
+  theme_minimal()
+```
+
+```{r}
+#| label: compare-mean-median
+#| output: false
+
+team_season_injuries |>
+  summarise(
+    mean_burden = mean(injury_burden),
+    median_burden = median(injury_burden),
+    difference = mean_burden - median_burden,
+    sd_burden = sd(injury_burden),
+    iqr_burden = IQR(injury_burden)
+  )
+```
+
+```{r}
+#| label: identify-injury-outliers
+#| output: false
+
+q1 <- quantile(
+  team_season_injuries$injury_burden,
+  0.25
+)
+
+q3 <- quantile(
+  team_season_injuries$injury_burden,
+  0.75
+)
+
+burden_iqr <- q3 - q1
+
+lower_fence <- q1 - 1.5 * burden_iqr
+upper_fence <- q3 + 1.5 * burden_iqr
+
+team_season_injuries |>
+  filter(
+    injury_burden < lower_fence |
+      injury_burden > upper_fence
+  ) |>
+  arrange(desc(injury_burden))
+```
+
+```{r}
+#| label: summarize-outlier-thresholds
+#| output: false
+
+tibble(
+  q1 = q1,
+  q3 = q3,
+  iqr = burden_iqr,
+  lower_fence = lower_fence,
+  upper_fence = upper_fence,
+  potential_outliers = sum(
+    team_season_injuries$injury_burden < lower_fence |
+      team_season_injuries$injury_burden > upper_fence
+  )
+)
+```
+
+Mean injury burden was 145.68, compared with a median of 136.50 and standard deviation of 41.12. The histogram suggests right skew, with a secondary concentration at higher burdens. The interquartile range was 53.75; the overall 1.5-times-IQR rule identified no outliers.
+
+## Bivariate comparisons
+
+```{r}
+#| label: summarize-burden-by-season
+#| output: false
+
+team_season_injuries |>
+  group_by(season) |>
+  summarise(
+    teams = n(),
+    total_burden = sum(injury_burden),
+    mean_burden = mean(injury_burden),
+    median_burden = median(injury_burden),
+    sd_burden = sd(injury_burden),
+    iqr_burden = IQR(injury_burden),
+    minimum = min(injury_burden),
+    maximum = max(injury_burden),
+    .groups = "drop"
+  ) |>
+  print(width = Inf)
+```
+
+```{r}
+#| label: injury-burden-by-season
+#| fig-width: 7
+#| fig-height: 3.4
+#| fig-cap: "Distribution of reported injury burden by NFL season."
+
+ggplot(
+  team_season_injuries,
+  aes(
+    x = factor(season),
+    y = injury_burden
+  )
+) +
+  geom_boxplot(
+    fill = "steelblue",
+    alpha = 0.7,
+    outlier.color = "red"
+  ) +
+  stat_summary(
+    fun = mean,
+    geom = "point",
+    shape = 18,
+    size = 3,
+    color = "red"
+  ) +
+  labs(
+    title = "NFL Injury Burden by Season",
+    subtitle = "2021–2024 Regular Seasons",
+    x = "Season",
+    y = "Injured Player-Weeks",
+    caption = "Red diamonds represent seasonal means."
+  ) +
+  theme_minimal()
+```
+
+The seasonal mean rose from 137.22 in 2021 to 160.00 in 2024, an increase of 16.60%. The median did not increase every year, but both mean and median rose in 2024. The seasonal boxplots also suggest increasing dispersion in the middle half of the observations. These differences motivate adjustment for season.
+
+```{r}
+#| label: seasonal-summary-table
+
+team_season_injuries |>
+  group_by(season) |>
+  summarise(
+    total_burden = sum(injury_burden),
+    mean_burden = mean(injury_burden),
+    median_burden = median(injury_burden),
+    sd_burden = sd(injury_burden),
+    .groups = "drop"
+  ) |>
+  knitr::kable(
+    digits = 2,
+    col.names = c(
+      "Season",
+      "Total Burden",
+      "Mean",
+      "Median",
+      "SD"
+    ),
+    caption = "Reported injury burden by NFL season."
+  )
+```
+
+```{r}
+#| label: summarize-injury-burden-by-team
+#| output: false
+
+team_injury_summary <- team_season_injuries |>
+  group_by(team) |>
+  summarise(
+    seasons = n(),
+    total_burden = sum(injury_burden),
+    mean_burden = mean(injury_burden),
+    median_burden = median(injury_burden),
+    sd_burden = sd(injury_burden),
+    minimum = min(injury_burden),
+    maximum = max(injury_burden),
+    .groups = "drop"
+  ) |>
+  arrange(desc(mean_burden)) |>
+  mutate(
+    rank = min_rank(desc(mean_burden))
+  ) |>
+  relocate(rank)
+
+team_injury_summary |>
+  print(n = Inf, width = Inf)
+```
+
+```{r}
+#| label: team-injury-burden-rankings
+#| fig-width: 7
+#| fig-height: 6.4
+#| fig-cap: "Average reported injury burden by NFL team, 2021–2024."
+
+league_mean <- mean(
+  team_season_injuries$injury_burden
+)
+
+team_injury_summary |>
+  ggplot(
+    aes(
+      x = mean_burden,
+      y = reorder(team, mean_burden),
+      fill = mean_burden > league_mean
+    )
+  ) +
+  geom_col() +
+  geom_vline(
+    xintercept = league_mean,
+    color = "black",
+    linetype = "dashed",
+    linewidth = 0.8
+  ) +
+  scale_fill_manual(
+    values = c(
+      "TRUE" = "firebrick",
+      "FALSE" = "steelblue"
+    ),
+    labels = c(
+      "TRUE" = "Above League Mean",
+      "FALSE" = "At or Below League Mean"
+    )
+  ) +
+  labs(
+    title = "Average NFL Injury Burden by Team",
+    subtitle = "2021–2024 Regular Seasons",
+    x = "Mean Injured Player-Weeks per Season",
+    y = "NFL Team",
+    fill = NULL,
+    caption = "Dashed line represents the overall league mean."
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "bottom"
+  )
+```
+
+```{r}
+#| label: compare-teams-to-league-average
+#| output: false
+
+team_injury_summary <- team_injury_summary |>
+  mutate(
+    difference_from_mean = mean_burden - league_mean,
+    percent_difference =
+      100 * difference_from_mean / league_mean
+  )
+
+team_injury_summary |>
+  select(
+    rank,
+    team,
+    mean_burden,
+    difference_from_mean,
+    percent_difference
+  ) |>
+  print(n = Inf)
+```
+
+Seattle ranked highest at 212.75 injured player-weeks per season, 46.0% above the overall mean. Atlanta ranked lowest at 77.25, 47.0% below the mean. Seattle's average was approximately 2.75 times Atlanta's. San Francisco ranked 14th, at 151.00. These rankings describe the observed period rather than establish individual statistical significance.
+
+## Persistence across seasons
+
+```{r}
+#| label: calculate-season-adjusted-burden
+#| output: false
+
+team_season_adjusted <- team_season_injuries |>
+  group_by(season) |>
+  mutate(
+    season_mean = mean(injury_burden),
+    adjusted_burden = injury_burden - season_mean,
+    percent_difference =
+      100 * adjusted_burden / season_mean,
+    above_season_mean = injury_burden > season_mean
+  ) |>
+  ungroup()
+
+team_season_adjusted
+```
+
+```{r}
+#| label: validate-season-adjusted-burden
+#| output: false
+
+team_season_adjusted |>
+  group_by(season) |>
+  summarise(
+    teams = n(),
+    mean_adjusted = mean(adjusted_burden),
+    above_average = sum(adjusted_burden > 0),
+    below_average = sum(adjusted_burden < 0),
+    equal_average = sum(adjusted_burden == 0),
+    .groups = "drop"
+  )
+```
+
+```{r}
+#| label: summarize-team-consistency
+#| output: false
+
+team_consistency <- team_season_adjusted |>
+  group_by(team) |>
+  summarise(
+    seasons = n(),
+    seasons_above = sum(adjusted_burden > 0),
+    seasons_below = sum(adjusted_burden < 0),
+    seasons_equal = sum(adjusted_burden == 0),
+    mean_adjusted_burden = mean(adjusted_burden),
+    sd_adjusted_burden = sd(adjusted_burden),
+    minimum_adjusted = min(adjusted_burden),
+    maximum_adjusted = max(adjusted_burden),
+    .groups = "drop"
+  ) |>
+  arrange(
+    desc(seasons_above),
+    desc(mean_adjusted_burden)
+  )
+
+team_consistency |>
+  print(n = Inf, width = Inf)
+```
+
+```{r}
+#| label: classify-team-consistency
+#| output: false
+
+team_consistency <- team_consistency |>
+  mutate(
+    consistency = case_when(
+      seasons_above == 4 ~ "Consistently Above",
+      seasons_above == 3 ~ "Mostly Above",
+      seasons_above == 2 &
+        seasons_below == 2 ~ "Mixed",
+      seasons_below == 3 ~ "Mostly Below",
+      seasons_below == 4 ~ "Consistently Below",
+      TRUE ~ "Other"
+    )
+  )
+
+team_consistency |>
+  select(
+    team,
+    seasons_above,
+    seasons_below,
+    seasons_equal,
+    mean_adjusted_burden,
+    consistency
+  ) |>
+  print(n = Inf, width = Inf)
+```
+
+```{r}
+#| label: count-consistency-classifications
+#| output: false
+
+team_consistency |>
+  count(
+    consistency,
+    name = "teams",
+    sort = TRUE
+  )
+```
+
+```{r}
+#| label: season-adjusted-injury-heatmap
+#| fig-width: 7
+#| fig-height: 6.7
+#| fig-cap: "Season-adjusted reported injury burden by NFL team, 2021–2024."
+
+team_season_adjusted |>
+  ggplot(
+    aes(
+      x = factor(season),
+      y = reorder(team, adjusted_burden),
+      fill = adjusted_burden
+    )
+  ) +
+  geom_tile(
+    color = "white",
+    linewidth = 0.5
+  ) +
+  geom_text(
+    aes(label = round(adjusted_burden, 1)),
+    size = 3
+  ) +
+  scale_fill_gradient2(
+    low = "steelblue",
+    mid = "white",
+    high = "firebrick",
+    midpoint = 0,
+    name = "Difference from\nSeason Mean"
+  ) +
+  labs(
+    title = "Consistency of NFL Injury Burden",
+    subtitle = "Relative to the league average for each season",
+    x = "Season",
+    y = "NFL Team",
+    caption = "Positive values indicate above-average reported injury burden."
+  ) +
+  theme_minimal() +
+  theme(
+    panel.grid = element_blank(),
+    legend.position = "bottom"
+  )
+```
+
+Five teams (Seattle, Cleveland, New England, the New York Giants and Green Bay) were above their seasonal league mean in all four years; eight were consistently below. Seattle exceeded its seasonal mean by at least 54.3 player-weeks every year. San Francisco was above in two seasons and below in two, illustrating the difference between a difficult season and a persistent pattern.
+
+```{r}
+#| label: calculate-year-over-year-changes
+#| output: false
+
+team_year_changes <- team_season_adjusted |>
+  group_by(team) |>
+  arrange(season, .by_group = TRUE) |>
+  mutate(
+    previous_burden = lag(injury_burden),
+    previous_adjusted = lag(adjusted_burden),
+    raw_change =
+      injury_burden - previous_burden,
+    adjusted_change =
+      adjusted_burden - previous_adjusted
+  ) |>
+  ungroup() |>
+  filter(!is.na(previous_adjusted))
+
+team_year_changes
+```
+
+```{r}
+#| label: validate-year-over-year-changes
+#| output: false
+
+team_year_changes |>
+  group_by(season) |>
+  summarise(
+    teams = n(),
+    mean_raw_change = mean(raw_change),
+    mean_adjusted_change =
+      mean(adjusted_change),
+    sd_adjusted_change =
+      sd(adjusted_change),
+    .groups = "drop"
+  )
+```
+
+```{r}
+#| label: calculate-injury-persistence-correlation
+#| output: false
+
+team_year_changes |>
+  summarise(
+    observations = n(),
+    correlation = cor(
+      previous_adjusted,
+      adjusted_burden
+    )
+  )
+```
+
+```{r}
+#| label: calculate-correlation-by-transition
+#| output: false
+
+team_year_changes |>
+  group_by(season) |>
+  summarise(
+    observations = n(),
+    correlation = cor(
+      previous_adjusted,
+      adjusted_burden
+    ),
+    .groups = "drop"
+  )
+```
+
+```{r}
+#| label: summarize-injury-burden-transitions
+#| output: false
+
+team_year_changes |>
+  mutate(
+    transition = case_when(
+      previous_adjusted > 0 &
+        adjusted_burden > 0 ~ "Above to Above",
+      
+      previous_adjusted < 0 &
+        adjusted_burden < 0 ~ "Below to Below",
+      
+      previous_adjusted > 0 &
+        adjusted_burden < 0 ~ "Above to Below",
+      
+      previous_adjusted < 0 &
+        adjusted_burden > 0 ~ "Below to Above",
+      
+      TRUE ~ "Includes Equal"
+    )
+  ) |>
+  count(transition, sort = TRUE) |>
+  mutate(
+    percentage = 100 * n / sum(n)
+  )
+```
+
+```{r}
+#| label: visualize-injury-persistence
+#| fig-width: 7
+#| fig-height: 3.8
+#| fig-cap: "Relationship between season-adjusted injury burden in consecutive NFL seasons."
+
+ggplot(
+  team_year_changes,
+  aes(
+    x = previous_adjusted,
+    y = adjusted_burden
+  )
+) +
+  geom_hline(
+    yintercept = 0,
+    linetype = "dashed",
+    color = "gray50"
+  ) +
+  geom_vline(
+    xintercept = 0,
+    linetype = "dashed",
+    color = "gray50"
+  ) +
+  geom_point(
+    aes(color = factor(season)),
+    size = 2.5,
+    alpha = 0.8
+  ) +
+  geom_smooth(
+    method = "lm",
+    se = FALSE,
+    color = "black"
+  ) +
+  labs(
+    title = "Persistence of NFL Injury Burden",
+    subtitle = "Comparison of consecutive regular seasons",
+    x = "Previous Season Adjusted Injury Burden",
+    y = "Current Season Adjusted Injury Burden",
+    color = "Current Season"
+  ) +
+  theme_minimal()
+```
+
+Across 96 consecutive-season comparisons, Pearson correlation was 0.509, a moderate positive association. Teams stayed on the same side of their seasonal mean in 63 comparisons (65.63%), switched in 32, and had one transition involving equality. Correlations were positive in all three transitions (0.478–0.550). The overlapping comparisons are not independent.
+
+## Regression modeling and evaluation
+
+```{r}
+#| label: prepare-modeling-dataset
+#| output: false
+
+injury_model_data <- team_season_injuries |>
+  mutate(
+    season = factor(season),
+    team = factor(team)
+  )
+
+glimpse(injury_model_data)
+```
+
+```{r}
+#| label: fit-baseline-model
+#| output: false
+
+model_baseline <- linear_reg() |>
+  set_engine("lm") |>
+  fit(
+    injury_burden ~ 1,
+    data = injury_model_data
+  )
+
+tidy(model_baseline)
+```
+
+```{r}
+#| label: fit-season-model
+#| output: false
+
+model_season <- linear_reg() |>
+  set_engine("lm") |>
+  fit(
+    injury_burden ~ season,
+    data = injury_model_data
+  )
+
+tidy(model_season)
+```
+
+```{r}
+#| label: fit-team-season-model
+#| output: false
+
+model_team_season <- linear_reg() |>
+  set_engine("lm") |>
+  fit(
+    injury_burden ~ season + team,
+    data = injury_model_data
+  )
+
+tidy(model_team_season) |>
+  print(n = Inf, width = Inf)
+```
+
+```{r}
+#| label: compare-regression-models
+#| output: false
+
+bind_rows(
+  glance(model_baseline) |>
+    mutate(model = "Baseline"),
+  
+  glance(model_season) |>
+    mutate(model = "Season Only"),
+  
+  glance(model_team_season) |>
+    mutate(model = "Team and Season")
+) |>
+  select(
+    model,
+    r.squared,
+    adj.r.squared,
+    sigma,
+    AIC,
+    BIC,
+    df.residual
+  ) |>
+  print(width = Inf)
+```
+
+```{r}
+#| label: compare-nested-models
+#| output: false
+
+anova(
+  extract_fit_engine(model_baseline),
+  extract_fit_engine(model_season),
+  extract_fit_engine(model_team_season)
+)
+```
+
+```{r}
+#| label: calculate-partial-r-squared
+#| output: false
+
+r2_season <- glance(model_season)$r.squared
+
+r2_full <- glance(model_team_season)$r.squared
+
+tibble(
+  season_r_squared = r2_season,
+  full_r_squared = r2_full,
+  additional_r_squared = r2_full - r2_season,
+  partial_r_squared =
+    (r2_full - r2_season) / (1 - r2_season)
+)
+```
+
+The partial R-squared of 0.5791 indicates that team identity explains approximately 57.91% of the observed variation remaining after accounting for differences between seasons.
+
+```{r}
+#| label: formatted-model-comparison
+bind_rows(glance(model_baseline) |> mutate(Model = "Baseline"),
+          glance(model_season) |> mutate(Model = "Season only"),
+          glance(model_team_season) |> mutate(Model = "Team and season")) |>
+  select(Model, `R-squared` = r.squared, `Adjusted R-squared` = adj.r.squared,
+         `Residual SE` = sigma, AIC, BIC) |>
+  knitr::kable(digits = 3, caption = "Model comparison")
+```
+
+Season alone explained 4.87% of observed variation; the full model explained 59.96%, an increase of 55.09 percentage points. Adjusted R-squared increased to 0.453 and residual standard error fell to 30.4. AIC favored the full model while BIC favored the baseline, reflecting the cost of estimating many parameters. Relative to Arizona, the reference team, Seattle's estimated burden was 60 player-weeks higher after controlling for season. This is an association, not a causal effect or a comparison with the league mean.
+
+The nested F-test for adding team identity produced $F(31,93)=4.127$ and a conventional p-value of approximately $6.267 \times 10^{-8}$. Because independence is uncertain due to repeated observations of individual teams, the permutation test provides a complementary assessment of statistical significance.
+
+```{r}
+#| label: create-model-diagnostics
+#| output: false
+
+model_diagnostics <- augment(
+  extract_fit_engine(model_team_season)
+)
+
+model_diagnostics |>
+  print(n = 10, width = Inf)
+```
+
+```{r}
+#| label: summarize-model-residuals
+#| output: false
+
+model_diagnostics |>
+  summarise(
+    observations = n(),
+    mean_residual = mean(.resid),
+    median_residual = median(.resid),
+    sd_residual = sd(.resid),
+    minimum_residual = min(.resid),
+    maximum_residual = max(.resid),
+    maximum_cooks_distance = max(.cooksd)
+  ) |>
+  print(width = Inf)
+```
+
+```{r}
+#| label: identify-influential-observations
+#| output: false
+
+cooks_threshold <- 4 / nrow(model_diagnostics)
+
+model_diagnostics |>
+  filter(.cooksd > cooks_threshold) |>
+  arrange(desc(.cooksd)) |>
+  select(
+    season,
+    team,
+    injury_burden,
+    .fitted,
+    .resid,
+    .std.resid,
+    .cooksd
+  ) |>
+  print(n = Inf, width = Inf)
+```
+
+```{r}
+#| label: residuals-versus-fitted
+#| fig-cap: "Residuals versus fitted values for the team and season regression model."
+#| fig-width: 7
+#| fig-height: 3.4
+
+ggplot(
+  model_diagnostics,
+  aes(x = .fitted, y = .resid)
+) +
+  geom_point(
+    color = "steelblue",
+    alpha = 0.7,
+    size = 2.5
+  ) +
+  geom_hline(
+    yintercept = 0,
+    linetype = "dashed",
+    color = "red"
+  ) +
+  geom_smooth(
+    method = "loess",
+    se = FALSE,
+    color = "black"
+  ) +
+  labs(
+    title = "Residuals vs. Fitted Values",
+    subtitle = "Team and Season Regression Model",
+    x = "Predicted Injury Burden",
+    y = "Residual"
+  ) +
+  theme_minimal()
+```
+
+Residuals were centered near zero without pronounced curvature or a clear funnel pattern. Earlier Q-Q and histogram diagnostics suggested approximate normality with some tail departures. Thirteen observations exceeded the Cook's distance screening threshold of 4/128; the largest was 0.0826. All were retained because no data errors were identified. The additive model cannot capture all team-specific changes over time, and visual diagnostics do not establish independence.
+
+## Statistical inference
+
+```{r}
+#| label: observed-permutation-statistic
+#| output: false
+
+observed_partial_r2 <-
+  (r2_full - r2_season) /
+  (1 - r2_season)
+
+observed_partial_r2
+```
+
+```{r}
+#| label: define-permutation-function
+#| output: false
+
+calculate_permuted_r2 <- function() {
+  
+  permuted_data <- injury_model_data |>
+    group_by(season) |>
+    mutate(
+      injury_burden = sample(injury_burden)
+    ) |>
+    ungroup()
+  
+  permuted_season <- lm(
+    injury_burden ~ season,
+    data = permuted_data
+  )
+  
+  permuted_full <- lm(
+    injury_burden ~ season + team,
+    data = permuted_data
+  )
+  
+  reduced_r2 <-
+    summary(permuted_season)$r.squared
+  
+  full_r2 <-
+    summary(permuted_full)$r.squared
+  
+  (full_r2 - reduced_r2) /
+    (1 - reduced_r2)
+}
+```
+
+```{r}
+#| label: generate-permutation-distribution
+#| output: false
+
+set.seed(1214)
+
+n_permutations <- 5000
+
+permutation_results <- tibble(
+  partial_r2 = replicate(
+    n_permutations,
+    calculate_permuted_r2()
+  )
+)
+
+permutation_results |>
+  summarise(
+    simulations = n(),
+    mean_null = mean(partial_r2),
+    sd_null = sd(partial_r2),
+    minimum = min(partial_r2),
+    maximum = max(partial_r2),
+    q95 = quantile(partial_r2, 0.95),
+    q99 = quantile(partial_r2, 0.99)
+  ) |>
+  print(width = Inf)
+```
+
+```{r}
+#| label: calculate-permutation-p-value
+#| output: false
+
+extreme_permutations <- sum(
+  permutation_results$partial_r2 >=
+    observed_partial_r2
+)
+
+permutation_p_value <-
+  (extreme_permutations + 1) /
+  (n_permutations + 1)
+
+tibble(
+  observed_partial_r2 = observed_partial_r2,
+  simulations = n_permutations,
+  extreme_permutations = extreme_permutations,
+  p_value = permutation_p_value
+)
+```
+
+```{r}
+#| label: visualize-permutation-distribution
+#| fig-width: 7
+#| fig-height: 3.4
+#| fig-cap: "Permutation null distribution of partial R-squared attributable to team identity."
+
+ggplot(
+  permutation_results,
+  aes(x = partial_r2)
+) +
+  geom_histogram(
+    bins = 40,
+    fill = "steelblue",
+    color = "white"
+  ) +
+  geom_vline(
+    xintercept = observed_partial_r2,
+    color = "red",
+    linetype = "dashed",
+    linewidth = 1
+  ) +
+  expand_limits(
+    x = observed_partial_r2 + 0.03
+  ) +
+  labs(
+    title = "Permutation Test of Team Identity",
+    subtitle = "5,000 permutations within NFL seasons",
+    x = "Partial R-Squared",
+    y = "Frequency",
+    caption = paste(
+      "Red dashed line: observed partial R-squared =",
+      round(observed_partial_r2, 3)
+    )
+  ) +
+  theme_minimal()
+```
+
+```{r}
+#| label: observed-persistence-correlation
+#| output: false
+
+observed_correlation <- cor(
+  team_year_changes$previous_adjusted,
+  team_year_changes$adjusted_burden
+)
+
+observed_correlation
+```
+
+```{r}
+#| label: define-cluster-bootstrap
+#| output: false
+
+team_clusters <- split(
+  team_year_changes,
+  team_year_changes$team
+)
+
+calculate_bootstrap_correlation <- function() {
+  
+  sampled_teams <- sample(
+    names(team_clusters),
+    size = length(team_clusters),
+    replace = TRUE
+  )
+  
+  bootstrap_sample <- bind_rows(
+    team_clusters[sampled_teams]
+  )
+  
+  cor(
+    bootstrap_sample$previous_adjusted,
+    bootstrap_sample$adjusted_burden
+  )
+}
+```
+
+```{r}
+#| label: validate-bootstrap-clusters
+#| output: false
+
+tibble(
+  clusters = length(team_clusters),
+  minimum_cluster_size = min(
+    sapply(team_clusters, nrow)
+  ),
+  maximum_cluster_size = max(
+    sapply(team_clusters, nrow)
+  ),
+  total_observations = sum(
+    sapply(team_clusters, nrow)
+  )
+)
+```
+
+```{r}
+#| label: generate-bootstrap-distribution
+#| output: false
+
+set.seed(1214)
+
+n_bootstraps <- 5000
+
+bootstrap_results <- tibble(
+  correlation = replicate(
+    n_bootstraps,
+    calculate_bootstrap_correlation()
+  )
+)
+
+bootstrap_results |>
+  summarise(
+    simulations = n(),
+    mean_correlation = mean(correlation),
+    median_correlation = median(correlation),
+    standard_error = sd(correlation),
+    minimum = min(correlation),
+    maximum = max(correlation)
+  ) |>
+  print(width = Inf)
+```
+
+```{r}
+#| label: calculate-bootstrap-confidence-interval
+#| output: false
+
+bootstrap_ci <- bootstrap_results |>
+  summarise(
+    observed_correlation = observed_correlation,
+    bootstrap_mean = mean(correlation),
+    standard_error = sd(correlation),
+    lower_ci = quantile(correlation, 0.025),
+    upper_ci = quantile(correlation, 0.975)
+  )
+
+bootstrap_ci |>
+  print(width = Inf)
+```
+
+```{r}
+#| label: formatted-inference-results
+tibble(Measure = c("Observed partial R-squared", "Mean null partial R-squared", "Extreme permutations", "Permutation p-value", "Observed correlation", "Bootstrap standard error", "95% cluster bootstrap CI"),
+       Result = c(sprintf("%.4f", observed_partial_r2), sprintf("%.3f", mean(permutation_results$partial_r2)), paste(extreme_permutations, "of", n_permutations), sprintf("%.5f", permutation_p_value), sprintf("%.3f", observed_correlation), sprintf("%.4f", bootstrap_ci$standard_error), sprintf("(%.3f, %.3f)", bootstrap_ci$lower_ci, bootstrap_ci$upper_ci))) |>
+  knitr::kable(caption = "Resampling results")
+```
+
+None of the 5,000 permutations reached the observed partial R-squared; the maximum simulated value was 0.449. The adjusted p-value of 0.0002 supports rejection of the specified random-reassignment null at the 0.05 level. The bootstrap confidence interval (0.316, 0.651) excludes zero, supporting positive persistence under the cluster-resampling assumptions. Its width indicates uncertainty about the strength of the relationship. Neither result identifies the causes of injury burden.
+
+{{< pagebreak >}}
+
+# Conclusion
+
+Reported NFL injury burden differed substantially among teams during 2021–2024. Five teams consistently exceeded their seasonal league average and eight consistently fell below it. Team identity substantially improved explanatory fit after accounting for season, and the permutation test showed that this improvement exceeded the random-reassignment benchmark. The positive consecutive-season correlation and bootstrap interval support persistence. The findings therefore suggest that some teams' reported injury difficulties are not merely isolated seasonal experiences, but they do not establish that any team is inherently unlucky.
+
+# Recommendations
+
+Fans should compare their team's reported injury burden with the corresponding league average across multiple seasons rather than judging from a single difficult year. San Francisco's mixed record contrasts with Seattle's consistently elevated burden. Historical patterns offer useful context, but the correlation interval and substantial residual variation show that persistence is imperfect. The model has not been tested on held-out or future seasons, so fans should not treat historical rankings as definitive forecasts.
+
+# Limitations
+
+The four-season period limits long-term conclusions. Public reports may differ in completeness or reporting practices, and keyword classification can misidentify ambiguous descriptions. Player-weeks measure reported burden, not distinct injuries, severity or games missed; injured reserve cases may be underrepresented. Roster composition, playing surfaces, training and other potential causes are not modeled. Repeated team observations complicate conventional inference; the permutation assumes within-season exchangeability and the bootstrap assumes suitable team clusters conditional on the observed seasons. The study does not measure fan beliefs directly.
+
+# Ethics and Privacy
+
+Public injury reports contain health-related information about individual athletes. Player identifiers were used only to distinguish player-weeks and avoid duplicate counting. The report presents team-level summaries rather than individual rankings or medical profiles. The underlying datasets remain local and are excluded from Git. The analysis does not infer undisclosed diagnoses or attribute negligence to players, coaches or medical personnel. Describing associations rather than labeling teams as inherently injury-prone reduces the risk of misleading interpretations.
+
+# AI Disclosure
+
+My original proposal anticipated AI assistance primarily with presentation design and layout. My use of OpenAI's ChatGPT expanded to include methodology, R code development and troubleshooting, statistical method selection, interpretation, repository organization and report drafting. I executed the analyses in RStudio and reviewed the outputs and AI suggestions. I accept responsibility for the final analysis and conclusions.
+
+# References
+
+Ho, T., & Carl, S. (2026). *nflreadr: Download 'nflverse' data* (version 1.5.1). <https://doi.org/10.32614/CRAN.package.nflreadr>
+
+nflverse. (n.d.). *Load injury reports*. <https://nflreadr.nflverse.com/reference/load_injuries.html>
+
+Wickham, H., et al. (2019). Welcome to the tidyverse. *Journal of Open Source Software, 4*(43), 1686. <https://doi.org/10.21105/joss.01686>
+
+Kuhn, M., & Wickham, H. (2020). *Tidymodels*. <https://www.tidymodels.org>
+
+Sjoberg, D. D., Whiting, K., Curry, M., Lavery, J. A., & Larmarange, J. (2021). Reproducible summary tables with the gtsummary package. *The R Journal, 13*(1), 570–580. https://doi.org/10.32614/RJ-2021-053

@@ -1,0 +1,473 @@
+---
+title: "Quantifying Fan Fatalism"
+subtitle: "Is My Team Cursed?"
+author: "Tony Fierro"
+date: today
+title-slide-attributes:
+  data-background-color: "#101C30"
+  data-notes: "As NFL fans, we often feel that our favorite team experiences more injuries than everyone else. After several difficult seasons, it can start to feel as though our team is cursed. For this project, I wanted to investigate whether that perception is supported by historical injury report data."
+format:
+  revealjs:
+    theme: night
+    slide-number: true
+    embed-resources: true
+    transition: fade
+    width: 1600
+    height: 900
+    center: false
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+
+library(tidyverse)
+
+team_season_injuries <- readRDS(
+  "../data/team_season_injuries.rds"
+)
+
+stopifnot(
+  nrow(team_season_injuries) == 128,
+  n_distinct(team_season_injuries$team) == 32,
+  n_distinct(team_season_injuries$season) == 4,
+  sum(team_season_injuries$injury_burden) == 18647
+)
+
+league_mean <- mean(
+  team_season_injuries$injury_burden
+)
+
+team_summary <- team_season_injuries |>
+  group_by(team) |>
+  summarise(
+    mean_burden = mean(injury_burden),
+    .groups = "drop"
+  ) |>
+  mutate(
+    above_average = mean_burden > league_mean
+  )
+
+season_adjusted <- team_season_injuries |>
+  group_by(season) |>
+  mutate(
+    season_mean = mean(injury_burden),
+    adjusted_burden = injury_burden - season_mean
+  ) |>
+  ungroup()
+
+presentation_theme <- theme_minimal(base_size = 20) +
+  theme(
+    plot.background = element_rect(
+      fill = "#101C30", color = NA
+    ),
+    panel.background = element_rect(
+      fill = "#101C30", color = NA
+    ),
+    text = element_text(color = "white"),
+    axis.text = element_text(color = "white"),
+    axis.title = element_text(color = "white"),
+    legend.text = element_text(color = "white"),
+    legend.title = element_text(color = "white"),
+    panel.grid.major = element_line(
+      color = "#334155"
+    ),
+    panel.grid.minor = element_blank()
+  )
+```
+
+## Turning Fan Frustration Into Data {background-color="#101C30"}
+
+**Research Question**
+
+Do certain NFL teams consistently experience greater
+reported injury burden than other teams, or are the
+observed differences consistent with random variation?
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+### 32 NFL teams
+
+### 4 regular seasons
+
+2021–2024
+
+:::
+
+::: {.column width="50%"}
+
+### 18,647 injured player-weeks
+
+### 128 team-season observations
+
+:::
+
+::::
+
+**Injury burden:** Injured player-weeks per team per
+regular season.
+
+[Data source: nflverse injury reports](https://nflreadr.nflverse.com/)
+
+::: {.notes}
+**60 seconds**
+
+I obtained publicly available NFL injury report data
+through the nflreadr R package.
+
+I restricted the analysis to the 2021 through 2024
+regular seasons and excluded illnesses, rest,
+personal matters and other nonphysical injury entries.
+
+Rather than counting every injury report as a separate
+injury, I measured injured player-weeks.
+
+For example, a player listed with a qualifying injury
+for four consecutive weeks contributes four injured
+player-weeks.
+
+After cleaning and validation, the dataset contained
+18,647 injured player-weeks across 32 teams and four
+seasons.
+
+The final unit of analysis was the team-season,
+giving us 128 observations.
+:::
+
+## Are Some Teams More Injury-Prone? {background-color="#101C30"}
+
+:::: {.columns}
+
+::: {.column width="65%"}
+
+```{r}
+#| label: fig-team-ranking
+#| fig-width: 10
+#| fig-height: 7.5
+#| out-width: "100%"
+
+ggplot(
+  team_summary,
+  aes(
+    x = mean_burden,
+    y = reorder(team, mean_burden),
+    fill = above_average
+  )
+) +
+  geom_col(width = 0.75) +
+  geom_vline(
+    xintercept = league_mean,
+    color = "white",
+    linetype = "dashed",
+    linewidth = 0.8
+  ) +
+  scale_fill_manual(
+    values = c(
+      "TRUE" = "#DC6262",
+      "FALSE" = "#629CD5"
+    )
+  ) +
+  labs(
+    x = "Average injured player-weeks per season",
+    y = NULL
+  ) +
+  presentation_theme +
+  theme(
+    legend.position = "none",
+    axis.text.y = element_text(size = 13),
+    panel.grid.major.y = element_blank()
+  )
+```
+
+:::
+
+::: {.column width="35%"}
+
+### Seattle
+
+**212.75**
+
+Highest average
+
+### Atlanta
+
+**77.25**
+
+Lowest average
+
+### League average
+
+**145.68**
+
+Seattle averaged approximately **2.75 times**
+Atlanta's reported injury burden.
+
+:::
+
+::::
+
+::: {.notes}
+**90 seconds**
+
+This chart shows the average injury burden for all
+32 NFL teams across the four seasons.
+
+The dashed line represents the overall league
+average of approximately 146 injured player-weeks
+per team per season.
+
+Teams shown in red experienced above-average burden,
+while teams shown in blue experienced below-average
+burden.
+
+Seattle had the highest average at approximately
+213 injured player-weeks per season.
+
+Atlanta had the lowest average at approximately 77.
+
+Seattle's average was about 2.75 times Atlanta's.
+
+These differences are substantial, but averages alone
+cannot establish whether the patterns persist.
+
+A team could have one unusually difficult season
+that increases its four-year average.
+
+That leads to the next part of the analysis.
+:::
+
+## Bad Luck or a Persistent Pattern? {background-color="#101C30"}
+
+:::: {.columns}
+
+::: {.column width="65%"}
+
+```{r}
+#| label: fig-team-persistence
+#| fig-width: 10
+#| fig-height: 7.5
+#| out-width: "100%"
+
+ggplot(
+  season_adjusted,
+  aes(
+    x = factor(season),
+    y = reorder(
+      team,
+      adjusted_burden,
+      FUN = mean
+    ),
+    fill = adjusted_burden
+  )
+) +
+  geom_tile(
+    color = "#101C30",
+    linewidth = 0.4
+  ) +
+  scale_fill_gradient2(
+    low = "#3978BD",
+    mid = "#F1F5F9",
+    high = "#B22222",
+    midpoint = 0,
+    name = "Difference"
+  ) +
+  labs(
+    x = "NFL season",
+    y = NULL
+  ) +
+  presentation_theme +
+  theme(
+    axis.text.y = element_text(size = 13),
+    panel.grid = element_blank(),
+    legend.position = "bottom"
+  )
+```
+
+:::
+
+::: {.column width="35%"}
+
+### 5 teams
+
+Above average in all four seasons.
+
+### 8 teams
+
+Below average in all four seasons.
+
+### 65.6%
+
+Of consecutive-season comparisons remained
+on the same side of the seasonal average.
+
+:::
+
+::::
+
+::: {.notes}
+**90 seconds**
+
+This heatmap addresses whether the differences
+between teams persist across seasons.
+
+For each season, I calculated the league-wide
+average injury burden and subtracted it from
+each team's observed burden.
+
+Red represents above-average injury burden,
+blue represents below-average burden, and
+lighter colors represent values closer to average.
+
+Five teams experienced above-average injury burden
+in all four seasons: Seattle, Cleveland,
+New England, the New York Giants and Green Bay.
+
+Eight teams experienced below-average injury burden
+in all four seasons.
+
+Other teams showed mixed patterns.
+
+Approximately 66 percent of consecutive-season
+comparisons remained on the same side of the
+seasonal average.
+
+This provides descriptive evidence that injury
+burden is not completely independent of a team's
+previous experiences.
+:::
+
+## What Does the Statistical Evidence Tell Us? {background-color="#101C30"}
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+### 59.96%
+
+Variation explained by team and season.
+
+### 57.91%
+
+Of the variation not explained by season, this proportion is explained by team identity.
+
+:::
+
+::: {.column width="50%"}
+
+### 0.0002
+
+Permutation test p-value.
+
+### 0.509
+
+Consecutive-season correlation.
+
+:::
+
+::::
+
+**95% cluster bootstrap confidence interval:**
+(0.316, 0.651)
+
+**Evidence of persistent associations, not proof
+of causation.**
+
+::: {.notes}
+**90 seconds**
+
+To evaluate these patterns statistically,
+I compared three linear regression models:
+a baseline model, a season-only model,
+and a model containing both team and season.
+
+The full model explained approximately 60 percent
+of the observed variation in injury burden.
+
+After accounting for seasonal differences,
+team identity explained approximately 58 percent
+of the remaining variation.
+
+I also performed a permutation test using
+5,000 simulations.
+
+None of the simulated statistics was as large
+as the observed statistic. Using the plus-one
+adjustment, the estimated p-value was 0.0002.
+
+This provides evidence against the null hypothesis
+of random team reassignment within seasons.
+
+The consecutive-season correlation was approximately
+0.51, indicating a moderate positive association.
+
+A cluster bootstrap confidence interval ranged
+from approximately 0.32 to 0.65.
+
+Together, these results suggest that reported
+injury burden exhibits persistent team-specific
+patterns during the study period.
+
+However, these are associations and do not
+establish the causes of those differences.
+:::
+
+## So, Is My Team Cursed? {background-color="#101C30"}
+
+### Persistent patterns exist.
+
+### A curse is not established.
+
+**Recommendation**
+
+Compare your team's reported injury burden with
+the league average across multiple seasons rather
+than judging from a single difficult year.
+
+**Limitations**
+
+- Only four NFL seasons were analyzed.
+- Reported injury burden does not measure severity.
+- Underlying causes and future predictive accuracy
+  have not been established.
+
+**Historical context, not destiny.**
+
+Questions?
+
+::: {.notes}
+**60 seconds**
+
+Returning to the original research question,
+the evidence suggests that some NFL teams
+consistently experienced greater reported
+injury burden than others during 2021–2024.
+
+For fans, my recommendation is to evaluate
+their team's injury history across multiple
+seasons and compare it with the corresponding
+league averages.
+
+However, there are important limitations.
+
+The study covers only four seasons.
+The injury reports do not provide a complete
+measure of injury severity, and the analysis
+does not establish whether differences result
+from training practices, roster composition,
+reporting practices or other factors.
+
+The model was also not evaluated on future
+or held-out seasons.
+
+Historical injury burden provides useful context,
+but it should not be treated as destiny.
+
+Thank you. Are there any questions?
+:::
+

@@ -75,3 +75,235 @@ I plan to present my findings using a combination of a slide presentation and a 
 
 I plan to use AI to assist with the graphical design and layout of my final presentation and poster. I will independently review and verify AI-generated suggestions, perform the statistical analysis in RStudio, and ensure that my conclusions are supported by the data. I will use publicly available NFL injury data and will not share private or sensitive information with AI tools.
 
+
+## 9. Final Project Deliverables
+
+The completed project investigates whether reported NFL injury burden
+exhibits persistent team-specific patterns across the 2021–2024 regular
+seasons.
+
+The final analysis measures injury burden as injured player-weeks per
+team per regular season, rather than the number of distinct injuries.
+
+The original proposal above has been retained to document the initial
+research plan. Changes to the methodology and use of AI are discussed
+in the final research report.
+
+### Research Report
+
+- [Final Research Report — PDF](report.pdf)
+  - Research narrative with R code hidden.
+  - 11 pages, including figures, tables and references.
+- [Final Research Report — HTML](report.html)
+  - Complete research narrative with R code visible.
+- [Research Report — Quarto Source](report.qmd)
+
+### Data Management
+
+- [Data Management — Quarto Source](data_management.qmd)
+- [Data Management — PDF](data_management.pdf)
+
+The data management document contains the complete data acquisition,
+cleaning, classification, wrangling, validation and export workflow.
+
+### Project Presentation
+
+- [Project Presentation — HTML](presentation/presentation.html)
+- [Project Presentation — Quarto Source](presentation/presentation.qmd)
+
+The six-slide Reveal.js presentation summarizes the research problem,
+key visualizations, statistical findings, recommendations and
+limitations. Speaker notes are included in the presentation.
+
+Download the HTML files and open them in a web browser for interactive
+viewing.
+
+
+## 10. Project Reproduction Instructions
+
+### Software Requirements
+
+The following software is required to reproduce the project:
+
+- [R](https://www.r-project.org/)
+- [Quarto](https://quarto.org/)
+- [RStudio](https://posit.co/download/rstudio-desktop/) (recommended)
+- A LaTeX distribution, such as TinyTeX, for PDF rendering.
+
+The following R packages are used in the project:
+
+- tidyverse
+- nflreadr
+- tidymodels
+- infer
+- broom
+- gtsummary
+- knitr
+
+Install the required R packages by running the following command in
+the R console:
+
+```r
+install.packages(c(
+  "tidyverse",
+  "nflreadr",
+  "tidymodels",
+  "infer",
+  "broom",
+  "gtsummary",
+  "knitr"
+))
+```
+
+If a LaTeX distribution is not already installed, TinyTeX can be
+installed using the following terminal command:
+
+```bash
+quarto install tinytex
+```
+
+### Step 1: Obtain the Repository
+
+Clone or download this GitHub repository and open the
+`proj02-FanFatalism.Rproj` file in RStudio.
+
+Run the remaining terminal commands from the root directory of the
+project.
+
+### Step 2: Acquire and Prepare the Data
+
+Render the data management document:
+
+```bash
+quarto render data_management.qmd --to pdf
+```
+
+This document downloads publicly available NFL injury report data
+through the nflreadr package, filters the data to qualifying
+regular-season physical injury reports, validates player-week
+identifiers and aggregates injury burden by team and season.
+
+The workflow automatically creates the `data/` directory if it
+does not already exist and generates the following analytical datasets:
+
+- `data/injured_player_weeks.rds`
+- `data/team_season_injuries.rds`
+
+An internet connection is required for the initial data acquisition.
+
+### Step 3: Validate the Analytical Datasets
+
+The data management workflow includes automated validation checks.
+
+The expected results are:
+
+| Validation Metric | Expected Result |
+|---|---:|
+| Injured player-weeks | 18,647 |
+| Unique players | 2,514 |
+| Team-season observations | 128 |
+| NFL teams | 32 |
+| Regular seasons | 4 |
+| Total injury burden | 18,647 |
+| Mean injury burden | 145.6797 |
+
+These benchmarks correspond to the data used in the final analysis.
+Changes to the upstream data source may affect future reproduction.
+
+### Step 4: Render the Research Report
+
+After successfully completing the data management workflow, render
+both versions of the research report:
+
+```bash
+quarto render report.qmd --to all
+```
+
+This generates:
+
+- `report.pdf` — R code hidden.
+- `report.html` — R code visible.
+
+Both outputs are generated from the same Quarto source document.
+
+The report loads the locally prepared analytical datasets rather
+than downloading and cleaning the original injury data again.
+
+### Step 5: Render the Project Presentation
+
+Generate the Reveal.js presentation:
+
+```bash
+quarto render presentation/presentation.qmd --to revealjs
+```
+
+This generates:
+
+- `presentation/presentation.html`
+
+Open the HTML file in a web browser.
+
+Presentation controls include:
+
+- Right arrow: Next slide.
+- Left arrow: Previous slide.
+- F: Full-screen mode.
+- S: Speaker notes and presentation timer.
+- Esc: Slide overview or exit full-screen mode.
+
+### Data Storage and Reproducibility
+
+The raw and prepared analytical datasets are intentionally excluded
+from GitHub in accordance with the project requirements.
+
+The `.gitignore` file excludes the generated RDS files from version
+control. These files are recreated locally by rendering
+`data_management.qmd`.
+
+Separating data preparation from the research report and presentation
+reduces duplicated code, improves maintainability and ensures that
+both deliverables use the same validated analytical datasets.
+
+The HTML report and presentation embed their supporting resources
+so that they can be viewed without rerunning the analysis.
+
+Random seeds are included in the research report to support
+reproducibility of the permutation and bootstrap analyses.
+
+
+## 11. Repository Structure
+
+```text
+proj02-FanFatalism/
+├── .gitignore
+├── README.md
+├── proj02-FanFatalism.Rproj
+├── data_management.qmd
+├── data_management.pdf
+├── report.qmd
+├── report.pdf
+├── report.html
+├── data/
+│   ├── injured_player_weeks.rds
+│   └── team_season_injuries.rds
+└── presentation/
+    ├── presentation.qmd
+    └── presentation.html
+```
+
+The `data/` directory and its RDS files are generated locally and
+are not included in the GitHub repository.
+
+
+## 12. Data Source
+
+Historical NFL injury report data were obtained from the open-source
+nflverse project using the nflreadr R package.
+
+- [nflverse](https://nflverse.com/)
+- [nflreadr Documentation](https://nflreadr.nflverse.com/)
+- [NFL Injury Report Data Documentation](https://nflreadr.nflverse.com/reference/load_injuries.html)
+
+Complete data source and software citations are included in the
+References section of the final research report.
+

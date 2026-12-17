@@ -66,7 +66,7 @@ stopifnot(
 
 # Data Source
 
-Historical NFL injury reports were imported using `nflreadr::load_injuries()` (version 1.5.1) for 2021–2024. The [nflverse injury data documentation](https://nflreadr.nflverse.com/reference/load_injuries.html) describes the dataset distributed by the open-source nflverse project. The underlying reports originate with NFL teams and communicate player injury and participation status in connection with games and practices. This study uses those existing records rather than collecting medical information directly.
+Historical NFL injury reports for the 2021–2024 seasons were imported using the `nflreadr::load_injuries()` function (version 1.5.1; Ho & Carl, 2026). The dataset is distributed through the open-source nflverse project, which provides access to historical NFL injury report data (nflverse, n.d.). The underlying reports originate with NFL teams and communicate player injury and participation status in connection with games and practices. This study uses those existing records rather than collecting medical information directly.
 
 The imported dataset contained 23,083 records. A source row represents a player-level weekly injury report record, with season, team, week, player identifier, game type, injury descriptions and participation or game status. Multiple description fields can refer to the same player-week. The source is useful because it covers all 32 teams over comparable regular seasons, each scheduled for 17 games. However, it is an administrative reporting source rather than a complete clinical registry. Reporting differences and omissions may affect comparisons. In particular, the data cannot establish injury severity or the number of distinct injury events.
 
@@ -122,11 +122,11 @@ tibble(
 
 Descriptive summaries and a histogram characterize the response distribution. Seasonal boxplots and team averages compare injury burden across predictors. To account for changing league-wide conditions, each team's burden is centered by subtracting its corresponding seasonal mean. A heatmap and counts of above- and below-average seasons describe persistence. Pearson correlation measures the linear association between consecutive-season adjusted burdens.
 
-Three nested ordinary least squares models compare an intercept-only baseline, season alone, and season plus team. Both predictors are categorical; unlike the original proposal's numeric season, this avoids imposing a constant annual trend. The full model estimates 35 coefficients. R-squared, adjusted R-squared, residual standard error, AIC and BIC assess fit and complexity. Residual plots and Cook's distance assess model adequacy. The conventional nested F-test is a reference comparison, since repeated team observations may violate independence.
+Three nested ordinary least squares models compare an intercept-only baseline, season alone, and season plus team. Both predictors are categorical; unlike the original proposal's numeric season, this avoids imposing a constant annual trend. The full model estimates 35 coefficients. R-squared, adjusted R-squared, residual standard error, AIC and BIC assess fit and complexity. Partial R-squared measures the proportion of variation unexplained by the season-only model that is subsequently explained by adding team identity (Penn State University, n.d.). This provides a direct measure of the additional explanatory contribution of team after accounting for season. Residual plots and Cook's distance assess model adequacy. The conventional nested F-test is a reference comparison, since repeated team observations may violate independence.
 
-A permutation test independently shuffles injury burdens among teams within each season 5,000 times. The statistic is partial R-squared: the fraction of variation remaining after season that is explained by team. This tests the null of exchangeability within seasons and absence of persistent team association. The p-value uses the number of simulated statistics at least as large as observed, plus one, divided by 5,001.
+A permutation test evaluates whether the observed association between team identity and injury burden is stronger than would be expected under random reassignment. Injury burdens are independently shuffled among teams within each season 5,000 times, preserving the distribution of injury burden for each season while disrupting persistent team-specific patterns. The test statistic is partial R-squared, representing the fraction of variation remaining after season that is explained by team. The resulting null distribution provides a benchmark against which the observed statistic can be compared. This approach assumes exchangeability within seasons under the null hypothesis. Following the approach described by Phipson and Smyth (2010), the p-value is calculated by adding one to the number of simulated statistics at least as large as observed and dividing by 5,001, avoiding an estimated p-value of zero.
 
-A cluster bootstrap samples 32 teams with replacement, retaining each selected team's three consecutive-season comparisons. The 2.5th and 97.5th percentiles of 5,000 correlations form a 95% confidence interval. This replaces the proposal's planned bootstrap of individual team-average differences with an interval for overall persistence. Both simulations use seed 1214. The bootstrap treats teams as resampling units and holds the observed seasonal adjustments fixed.
+A cluster bootstrap estimates uncertainty in the observed consecutive-season correlation. Because each NFL team contributes three consecutive-season comparisons, resampling individual comparisons would ignore the dependence among observations from the same team. Following the general principle of cluster-level resampling (Field & Welsh, 2007), the procedure samples 32 teams with replacement, retaining all three comparisons associated with each selected team. Pearson correlation is recalculated for each of 5,000 bootstrap samples, and the 2.5th and 97.5th percentiles of the resulting distribution form a 95% confidence interval. This replaces the proposal's planned bootstrap of individual team-average differences with an interval for overall persistence. Both simulations use seed 1214 to support reproducibility. The bootstrap treats teams as resampling units and holds the observed seasonal adjustments fixed.
 
 # Results
 
@@ -1182,6 +1182,8 @@ Reported NFL injury burden differed substantially among teams during 2021–2024
 
 Fans should compare their team's reported injury burden with the corresponding league average across multiple seasons rather than judging from a single difficult year. San Francisco's mixed record contrasts with Seattle's consistently elevated burden. Historical patterns offer useful context, but the correlation interval and substantial residual variation show that persistence is imperfect. The model has not been tested on held-out or future seasons, so fans should not treat historical rankings as definitive forecasts.
 
+Future research could extend the observation period and incorporate additional explanatory variables, such as playing surface, roster composition, player exposure and schedule characteristics, to investigate potential contributors to persistent differences in injury burden. Evaluating the model using subsequent NFL seasons would also help determine whether historical team-level patterns provide meaningful predictive value beyond the period examined in this study. Additionally, surveying NFL fans about their perceptions of team injury burden could help determine whether those perceptions align with observed injury patterns.
+
 # Limitations
 
 The four-season period limits long-term conclusions. Public reports may differ in completeness or reporting practices, and keyword classification can misidentify ambiguous descriptions. Player-weeks measure reported burden, not distinct injuries, severity or games missed; injured reserve cases may be underrepresented. Roster composition, playing surfaces, training and other potential causes are not modeled. Repeated team observations complicate conventional inference; the permutation assumes within-season exchangeability and the bootstrap assumes suitable team clusters conditional on the observed seasons. The study does not measure fan beliefs directly.
@@ -1192,16 +1194,22 @@ Public injury reports contain health-related information about individual athlet
 
 # AI Disclosure
 
-My original proposal anticipated AI assistance primarily with presentation design and layout. My use of OpenAI's ChatGPT expanded to include methodology, R code development and troubleshooting, statistical method selection, interpretation, repository organization and report drafting. I executed the analyses in RStudio and reviewed the outputs and AI suggestions. I accept responsibility for the final analysis and conclusions.
+My original proposal anticipated AI assistance primarily with presentation design and layout. My use of OpenAI's ChatGPT expanded to include assistance with R code development, troubleshooting and statistical method selection. I executed the analyses in RStudio and reviewed the outputs and AI suggestions. I accept responsibility for the final analysis and conclusions.
 
 # References
 
-Ho, T., & Carl, S. (2026). *nflreadr: Download 'nflverse' data* (version 1.5.1). <https://doi.org/10.32614/CRAN.package.nflreadr>
+Field, C. A., & Welsh, A. H. (2007). Bootstrapping clustered data. *Journal of the Royal Statistical Society: Series B (Statistical Methodology), 69*(3), 369–390. https://doi.org/10.1111/j.1467-9868.2007.00593.x
 
-nflverse. (n.d.). *Load injury reports*. <https://nflreadr.nflverse.com/reference/load_injuries.html>
+Ho, T., & Carl, S. (2026). *nflreadr: Download 'nflverse' data* (version 1.5.1). https://doi.org/10.32614/CRAN.package.nflreadr
 
-Wickham, H., et al. (2019). Welcome to the tidyverse. *Journal of Open Source Software, 4*(43), 1686. <https://doi.org/10.21105/joss.01686>
+Kuhn, M., & Wickham, H. (2020). *Tidymodels*. https://www.tidymodels.org
 
-Kuhn, M., & Wickham, H. (2020). *Tidymodels*. <https://www.tidymodels.org>
+nflverse. (n.d.). *Load injury reports*. https://nflreadr.nflverse.com/reference/load_injuries.html
+
+Penn State University. (n.d.). *6.5 Partial R-squared*. STAT 501: Regression Methods. https://online.stat.psu.edu/stat501/Lesson06
+
+Phipson, B., & Smyth, G. K. (2010). Permutation P-values should never be zero: Calculating exact P-values when permutations are randomly drawn. *Statistical Applications in Genetics and Molecular Biology, 9*(1), Article 39. https://doi.org/10.2202/1544-6115.1585
 
 Sjoberg, D. D., Whiting, K., Curry, M., Lavery, J. A., & Larmarange, J. (2021). Reproducible summary tables with the gtsummary package. *The R Journal, 13*(1), 570–580. https://doi.org/10.32614/RJ-2021-053
+
+Wickham, H., et al. (2019). Welcome to the tidyverse. *Journal of Open Source Software, 4*(43), 1686. https://doi.org/10.21105/joss.01686
